@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { ObjectId } from 'mongodb';
+import { randomInt } from 'node:crypto';
 import {
-  createRandomBoard, getSunkShips, isGameComplete, isValidShot, updateBoard
+  createEmptyBoard, createRandomBoard, FLEET, getSunkShips, isGameComplete, isValidShot, updateBoard
 } from '@ting-yu/arcade-core';
 import { getDb } from './db.js';
 import { getIdentity, identityOr401 } from './auth.js';
@@ -29,12 +30,17 @@ export function projectGame(game, userId = null) {
   return {
     id: game._id.toString(),
     status: game.status,
-    player1: { id: game.player1Id.toString(), username: game.player1Username },
-    player2: game.player2Id ? { id: game.player2Id.toString(), username: game.player2Username } : null,
+    player1: { id: game.player1Id.toString(), username: game.player1Username, icon: game.player1Icon || null },
+    player2: game.player2Id ? { id: game.player2Id.toString(), username: game.player2Username, icon: game.player2Icon || null } : null,
     yourRole: role,
     turn: game.turn,
     winnerId: game.winnerId?.toString() || null,
     lastShot: game.lastShot || null,
+    recentShots: game.recentShots || (game.lastShot ? [game.lastShot] : []),
+    aiOpponent: Boolean(game.aiOpponent),
+    placementMode: game.placementMode || 'random',
+    placedShips: role ? game.placements?.[`player${role}`] || [] : null,
+    opponentReady: role ? (game.placements?.[`player${role === 1 ? 2 : 1}`]?.length === 5) : null,
     ownBoard: role ? game.boards[`player${role}`] : null,
     ownSunkShips: role ? getSunkShips(game.boards[`player${role}`]) : null,
     opponentBoard: role
@@ -59,10 +65,12 @@ function listItem(game) {
   return {
     id: game._id.toString(),
     status: game.status,
-    player1: { id: game.player1Id.toString(), username: game.player1Username },
-    player2: game.player2Id ? { id: game.player2Id.toString(), username: game.player2Username } : null,
+    player1: { id: game.player1Id.toString(), username: game.player1Username, icon: game.player1Icon || null },
+    player2: game.player2Id ? { id: game.player2Id.toString(), username: game.player2Username, icon: game.player2Icon || null } : null,
     turn: game.turn,
     winnerId: game.winnerId?.toString() || null,
+    aiOpponent: Boolean(game.aiOpponent),
+    placementMode: game.placementMode || 'random',
     createdAt: game.createdAt
   };
 }
@@ -94,18 +102,30 @@ games.post('/', async (c) => {
   const identity = await getIdentity(c);
   const denied = identityOr401(c, identity);
   if (denied) return denied;
+  const body = await c.req.json().catch(() => ({}));
+  if (body === null || typeof body !== 'object' || Array.isArray(body)
+      || (body.placementMode !== undefined && !['random', 'manual'].includes(body.placementMode))) {
+    return c.json({ error: 'placementMode must be random or manual' }, 400);
+  }
+  const manual = body.placementMode === 'manual';
   const db = await getDb();
   const now = new Date();
   const game = {
     player1Id: identity.user._id,
     player1Username: identity.user.email.split('@')[0],
+    player1Icon: identity.user.icon || null,
     player2Id: null,
     player2Username: null,
-    boards: { player1: createRandomBoard(), player2: createRandomBoard() },
-    turn: 1,
+    boards: { player1: manual ? createEmptyBoard() : createRandomBoard(),
+      player2: manual ? createEmptyBoard() : createRandomBoard() },
+    placements: { player1: manual ? [] : Object.keys(FLEET), player2: manual ? [] : Object.keys(FLEET) },
+    placementMode: manual ? 'manual' : 'random',
+    turn: manual ? null : 1,
     status: 'waiting',
     winnerId: null,
     lastShot: null,
+    recentShots: [],
+    aiOpponent: false,
     version: 0,
     createdAt: now,
     updatedAt: now
@@ -144,12 +164,106 @@ games.post('/:id/players', async (c) => {
     { $set: {
       player2Id: identity.user._id,
       player2Username: identity.user.email.split('@')[0],
-      status: 'active', updatedAt: now
+      player2Icon: identity.user.icon || null,
+      status: game.placementMode === 'manual' ? 'placing' : 'active', updatedAt: now
     }, $inc: { version: 1 } }
   );
   if (!update.matchedCount) return c.json({ error: 'Another player joined first' }, 409);
   const joined = await db.collection('games').findOne({ _id: id });
   return c.json({ game: projectGame(joined, identity.user._id) }, 201);
+});
+
+export function chooseAiShot(board, pick = randomInt) {
+  const available = [];
+  for (let y = 0; y < 10; y++) {
+    for (let x = 0; x < 10; x++) {
+      if (isValidShot(board, x, y)) available.push({ x, y });
+    }
+  }
+  if (!available.length) return null;
+  const neighbors = available.filter(({ x, y }) =>
+    [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]].some(([nx, ny]) =>
+      nx >= 0 && nx < 10 && ny >= 0 && ny < 10 && board[ny][nx].shot === 'hit'
+    )
+  );
+  const choices = neighbors.length ? neighbors : available;
+  return choices[pick(choices.length)];
+}
+
+games.post('/:id/ai', async (c) => {
+  const identity = await getIdentity(c);
+  const denied = identityOr401(c, identity);
+  if (denied) return denied;
+  const id = parseGameId(c);
+  if (!id) return c.json({ error: 'Invalid game ID' }, 400);
+  const db = await getDb();
+  const game = await db.collection('games').findOne({ _id: id });
+  if (!game) return c.json({ error: 'Game not found' }, 404);
+  if (game.player1Id.toString() !== identity.user._id.toString()) {
+    return c.json({ error: 'Only the creator can challenge AI' }, 403);
+  }
+  if (game.status !== 'waiting') return c.json({ error: 'Game is no longer waiting' }, 409);
+  const result = await db.collection('games').updateOne(
+    { _id: id, version: game.version, status: 'waiting' },
+    { $set: { player2Id: new ObjectId(), player2Username: 'AI', aiOpponent: true,
+      ...(game.placementMode === 'manual' ? { 'boards.player2': createRandomBoard(),
+        'placements.player2': Object.keys(FLEET) } : {}),
+      status: game.placementMode === 'manual' && game.placements?.player1.length !== 5 ? 'placing' : 'active',
+      turn: game.placementMode === 'manual' && game.placements?.player1.length !== 5 ? null : 1,
+      updatedAt: new Date() }, $inc: { version: 1 } }
+  );
+  if (!result.matchedCount) return c.json({ error: 'Game changed; refresh and try again' }, 409);
+  const updated = await db.collection('games').findOne({ _id: id });
+  return c.json({ game: projectGame(updated, identity.user._id) }, 201);
+});
+
+export function placeShip(board, ship, x, y, horizontal) {
+  if (!Object.hasOwn(FLEET, ship) || !Number.isInteger(x) || !Number.isInteger(y)
+      || typeof horizontal !== 'boolean' || x < 0 || y < 0) return null;
+  const positions = Array.from({ length: FLEET[ship] }, (_, offset) => ({
+    x: x + (horizontal ? offset : 0), y: y + (horizontal ? 0 : offset)
+  }));
+  if (positions.some(({ x: px, y: py }) => px >= 10 || py >= 10 || board[py]?.[px]?.ship !== null)) return null;
+  const result = board.map((row) => row.map((cell) => ({ ...cell })));
+  for (const position of positions) result[position.y][position.x].ship = ship;
+  return result;
+}
+
+games.post('/:id/ships', async (c) => {
+  const identity = await getIdentity(c);
+  const denied = identityOr401(c, identity);
+  if (denied) return denied;
+  const id = parseGameId(c);
+  if (!id) return c.json({ error: 'Invalid game ID' }, 400);
+  const body = await c.req.json().catch(() => null);
+  if (!body || !Object.hasOwn(FLEET, body.ship) || !Number.isInteger(body.x)
+      || !Number.isInteger(body.y) || typeof body.horizontal !== 'boolean') {
+    return c.json({ error: 'Provide a ship, x, y, and horizontal direction' }, 400);
+  }
+  const db = await getDb();
+  const game = await db.collection('games').findOne({ _id: id });
+  if (!game) return c.json({ error: 'Game not found' }, 404);
+  const role = playerRole(game, identity.user._id);
+  if (!role) return c.json({ error: 'Not a player in this game' }, 403);
+  if (game.placementMode !== 'manual' || !['waiting', 'placing'].includes(game.status)) {
+    return c.json({ error: 'Ships cannot be placed now' }, 409);
+  }
+  const key = `player${role}`;
+  const placed = game.placements[key];
+  if (placed.includes(body.ship)) return c.json({ error: 'Ship already placed' }, 409);
+  const board = placeShip(game.boards[key], body.ship, body.x, body.y, body.horizontal);
+  if (!board) return c.json({ error: 'Ship would overlap or leave the board' }, 400);
+  const nextPlaced = [...placed, body.ship];
+  const bothReady = nextPlaced.length === 5 && game.placements[`player${role === 1 ? 2 : 1}`].length === 5;
+  const result = await db.collection('games').updateOne(
+    { _id: id, version: game.version, status: game.status },
+    { $set: { [`boards.${key}`]: board, [`placements.${key}`]: nextPlaced,
+      status: bothReady ? 'active' : game.status, turn: bothReady ? 1 : game.turn,
+      updatedAt: new Date() }, $inc: { version: 1 } }
+  );
+  if (!result.matchedCount) return c.json({ error: 'Game changed; refresh and try again' }, 409);
+  const updated = await db.collection('games').findOne({ _id: id });
+  return c.json({ game: projectGame(updated, identity.user._id) }, 201);
 });
 
 games.post('/:id/shots', async (c) => {
@@ -179,15 +293,30 @@ games.post('/:id/shots', async (c) => {
   const after = updateBoard(before, body.x, body.y);
   const won = isGameComplete(after);
   const now = new Date();
+  const humanShot = { targetRole: opponentRole, x: body.x, y: body.y,
+    result: after[body.y][body.x].shot, at: now };
+  let aiShot = null;
+  let aiBoard = null;
+  let aiWon = false;
+  if (game.aiOpponent && role === 1 && !won) {
+    const coordinate = chooseAiShot(game.boards.player1);
+    if (coordinate) {
+      aiBoard = updateBoard(game.boards.player1, coordinate.x, coordinate.y);
+      aiWon = isGameComplete(aiBoard);
+      aiShot = { targetRole: 1, ...coordinate,
+        result: aiBoard[coordinate.y][coordinate.x].shot, at: now };
+    }
+  }
   const result = await db.collection('games').updateOne(
     { _id: id, version: game.version, status: 'active', turn: role },
     { $set: {
       [boardKey]: after,
-      turn: won ? null : opponentRole,
-      status: won ? 'finished' : 'active',
-      winnerId: won ? identity.user._id : null,
-      lastShot: { targetRole: opponentRole, x: body.x, y: body.y,
-        result: after[body.y][body.x].shot, at: now },
+      ...(aiBoard ? { 'boards.player1': aiBoard } : {}),
+      turn: won || aiWon ? null : game.aiOpponent ? 1 : opponentRole,
+      status: won || aiWon ? 'finished' : 'active',
+      winnerId: won ? identity.user._id : aiWon ? game.player2Id : null,
+      lastShot: aiShot || humanShot,
+      recentShots: aiShot ? [humanShot, aiShot] : [humanShot],
       updatedAt: now
     }, $inc: { version: 1 } }
   );

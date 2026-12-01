@@ -14,7 +14,8 @@ function publicUser(user) {
   return {
     id: user._id.toString(),
     email: user.email,
-    username: user.email.split('@')[0]
+    username: user.email.split('@')[0],
+    icon: user.icon || null
   };
 }
 
@@ -55,7 +56,21 @@ async function parseCredentials(c) {
   if (!body || typeof body.email !== 'string' || typeof body.password !== 'string') return null;
   const email = body.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || body.password.length < 8 || body.password.length > 128) return null;
-  return { email, password: body.password };
+  let icon = null;
+  if (body.icon !== undefined && body.icon !== null) {
+    if (typeof body.icon !== 'string' || body.icon.length > 140000) return null;
+    const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(body.icon);
+    if (!match) return null;
+    const bytes = Buffer.from(match[2], 'base64');
+    if (!bytes.length || bytes.length > 100000 || bytes.toString('base64') !== match[2]) return null;
+    const signature = match[1] === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
+      : match[1] === 'image/jpeg' ? bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
+      : match[1] === 'image/webp' ? bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+      : ['GIF87a', 'GIF89a'].includes(bytes.toString('ascii', 0, 6));
+    if (!signature) return null;
+    icon = body.icon;
+  }
+  return { email, password: body.password, icon };
 }
 
 auth.post('/signup', async (c) => {
@@ -67,7 +82,7 @@ auth.post('/signup', async (c) => {
   let id;
   try {
     const result = await db.collection('users').insertOne({
-      email: credentials.email, passwordHash, createdAt: new Date()
+      email: credentials.email, passwordHash, icon: credentials.icon, createdAt: new Date()
     });
     id = result.insertedId;
   } catch (error) {
@@ -75,7 +90,8 @@ auth.post('/signup', async (c) => {
     throw error;
   }
   const { token, expiresAt } = await createSession(db, id);
-  return c.json({ user: { id: id.toString(), email: credentials.email, username: credentials.email.split('@')[0] }, token, expiresAt }, 201);
+  return c.json({ user: { id: id.toString(), email: credentials.email,
+    username: credentials.email.split('@')[0], icon: credentials.icon }, token, expiresAt }, 201);
 });
 
 auth.post('/login', async (c) => {
