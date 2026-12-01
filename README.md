@@ -30,4 +30,4 @@ Creating a game randomly places five non-overlapping ships on each 10×10 board.
 
 ## Render deployment
 
-Create a Node web service from this repository. Use `npm ci` as the build command and `npm start` as the start command. Set `MONGODB_URI` and optionally `MONGODB_DB` in Render's environment settings. Do not add credentials to this repository. Confirm `/health` returns 200 before testing signup and games.
+Create a Node web service from this repository. Use `npm ci` as the build command and `npm start` as the start command. Set `MONGODB_URI` with the literal `<password>` placeholder, `MONGODB_PASSWORD` with the database user's password, and optionally `MONGODB_DB` in Render's environment settings. Do not add credentials to this repository. Confirm `/health` returns 200 before testing signup and games.
