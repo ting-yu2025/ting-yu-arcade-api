@@ -98,6 +98,14 @@ games.get('/', async (c) => {
   }, 200);
 });
 
+// Finished games are intentionally public so a signed-out visitor can find
+// their link and view the revealed boards without an account.
+games.get('/finished', async (c) => {
+  const records = await (await getDb()).collection('games')
+    .find({ status: 'finished' }).sort({ updatedAt: -1 }).limit(50).toArray();
+  return c.json({ finished: records.map(listItem) }, 200);
+});
+
 games.post('/', async (c) => {
   const identity = await getIdentity(c);
   const denied = identityOr401(c, identity);

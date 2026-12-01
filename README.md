@@ -21,6 +21,7 @@ All request and response bodies below are JSON unless noted. Errors have an `err
 | `POST /api/auth/logout` | Bearer token | 200 `{ ok: true }` | 401 unauthenticated |
 | `GET /api/auth/me` | Bearer token | 200 `{ user }` | 401 unauthenticated |
 | `GET /api/games` | Bearer token | 200 `{ waiting, mine }` | 401 unauthenticated |
+| `GET /api/games/finished` | No token required | 200 `{ finished }` (up to 50 recent completed games) | 500 database error |
 | `POST /api/games` | Bearer token; optional `{ "placementMode": "manual" }` (default `random`) | 201 `{ game }` | 400 invalid mode; 401 unauthenticated |
 | `GET /api/games/:id` | Bearer token during play; no token allowed after finish | 200 `{ game }` | 400 invalid ID; 401 unauthenticated during play; 403 other user; 404 missing game |
 | `POST /api/games/:id/players` | Bearer token; empty body | 201 `{ game }` | 400 invalid ID; 401 unauthenticated; 404 missing game; 409 own/full game |
