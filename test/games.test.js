@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ObjectId } from 'mongodb';
 import { createRandomBoard, updateBoard } from '@ting-yu/arcade-core';
-import { app } from '../src/server.js';
-import { chooseAiShot, placeShip, projectGame } from '../src/games.js';
+import { app } from '../dist/server.js';
+import { chooseAiShot, placeShip, projectGame } from '../dist/games.js';
 
 test('game projection never sends unhit opponent ships to a player', () => {
   const player1Id = new ObjectId();

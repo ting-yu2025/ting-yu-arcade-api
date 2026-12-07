@@ -1,22 +1,41 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { ObjectId } from 'mongodb';
 import { randomInt } from 'node:crypto';
 import {
-  createEmptyBoard, createRandomBoard, FLEET, getSunkShips, isGameComplete, isValidShot, updateBoard
+  createEmptyBoard, createRandomBoard, FLEET, getSunkShips, isGameComplete, isValidShot, updateBoard,
+  type BattleshipBoard, type ShipName, type ShotResult
 } from '@ting-yu/arcade-core';
 import { getDb } from './db.js';
-import { getIdentity, identityOr401 } from './auth.js';
+import { getIdentity } from './auth.js';
 
 export const games = new Hono();
 
-function playerRole(game, userId) {
+type Shot = { targetRole: number; x: number; y: number; result: ShotResult; at: Date };
+type GameRecord = {
+  _id: ObjectId;
+  player1Id: ObjectId; player1Username: string; player1Icon: string | null;
+  player2Id: ObjectId | null; player2Username: string | null; player2Icon: string | null;
+  boards: { player1: BattleshipBoard; player2: BattleshipBoard };
+  placements: { player1: ShipName[]; player2: ShipName[] };
+  placementMode: 'random' | 'manual';
+  turn: 1 | 2 | null;
+  status: 'waiting' | 'placing' | 'active' | 'finished';
+  winnerId: ObjectId | null;
+  lastShot: Shot | null;
+  recentShots: Shot[];
+  aiOpponent: boolean;
+  version: number;
+  createdAt: Date; updatedAt: Date;
+};
+
+function playerRole(game: GameRecord, userId: ObjectId | string | null | undefined): 1 | 2 | null {
   if (!userId) return null;
   if (game.player1Id?.toString() === userId.toString()) return 1;
   if (game.player2Id?.toString() === userId.toString()) return 2;
   return null;
 }
 
-function visibleBoard(board, revealAll = false) {
+function visibleBoard(board: BattleshipBoard, revealAll = false) {
   const sunk = new Set(getSunkShips(board));
   return board.map((row) => row.map((cell) => ({
     shot: cell.shot,
@@ -24,7 +43,7 @@ function visibleBoard(board, revealAll = false) {
   })));
 }
 
-export function projectGame(game, userId = null) {
+export function projectGame(game: GameRecord, userId: ObjectId | string | null = null) {
   const role = playerRole(game, userId);
   const finished = game.status === 'finished';
   return {
@@ -56,12 +75,12 @@ export function projectGame(game, userId = null) {
   };
 }
 
-function parseGameId(c) {
-  const id = c.req.param('id');
+function parseGameId(c: Context): ObjectId | null {
+  const id = c.req.param('id') || '';
   return /^[a-f0-9]{24}$/i.test(id) ? new ObjectId(id) : null;
 }
 
-function listItem(game) {
+function listItem(game: GameRecord) {
   return {
     id: game._id.toString(),
     status: game.status,
@@ -75,7 +94,7 @@ function listItem(game) {
   };
 }
 
-function myListItem(game, userId) {
+function myListItem(game: GameRecord, userId: ObjectId | string) {
   const role = playerRole(game, userId);
   return {
     ...listItem(game),
@@ -85,11 +104,10 @@ function myListItem(game, userId) {
 
 games.get('/', async (c) => {
   const identity = await getIdentity(c);
-  const denied = identityOr401(c, identity);
-  if (denied) return denied;
+  if (!identity) return c.json({ error: 'Authentication required' }, 401);
   const db = await getDb();
   const userId = identity.user._id;
-  const records = await db.collection('games').find({
+  const records = await db.collection<GameRecord>('games').find({
     $or: [{ status: 'waiting' }, { player1Id: userId }, { player2Id: userId }]
   }).sort({ createdAt: -1 }).limit(100).toArray();
   return c.json({
@@ -101,15 +119,14 @@ games.get('/', async (c) => {
 // Finished games are intentionally public so a signed-out visitor can find
 // their link and view the revealed boards without an account.
 games.get('/finished', async (c) => {
-  const records = await (await getDb()).collection('games')
+  const records = await (await getDb()).collection<GameRecord>('games')
     .find({ status: 'finished' }).sort({ updatedAt: -1 }).limit(50).toArray();
   return c.json({ finished: records.map(listItem) }, 200);
 });
 
 games.post('/', async (c) => {
   const identity = await getIdentity(c);
-  const denied = identityOr401(c, identity);
-  if (denied) return denied;
+  if (!identity) return c.json({ error: 'Authentication required' }, 401);
   const body = await c.req.json().catch(() => ({}));
   if (body === null || typeof body !== 'object' || Array.isArray(body)
       || (body.placementMode !== undefined && !['random', 'manual'].includes(body.placementMode))) {
@@ -118,15 +135,18 @@ games.post('/', async (c) => {
   const manual = body.placementMode === 'manual';
   const db = await getDb();
   const now = new Date();
-  const game = {
+  const game: GameRecord = {
+    _id: new ObjectId(),
     player1Id: identity.user._id,
     player1Username: identity.user.email.split('@')[0],
     player1Icon: identity.user.icon || null,
     player2Id: null,
     player2Username: null,
+    player2Icon: null,
     boards: { player1: manual ? createEmptyBoard() : createRandomBoard(),
       player2: manual ? createEmptyBoard() : createRandomBoard() },
-    placements: { player1: manual ? [] : Object.keys(FLEET), player2: manual ? [] : Object.keys(FLEET) },
+    placements: { player1: manual ? [] : Object.keys(FLEET) as ShipName[],
+      player2: manual ? [] : Object.keys(FLEET) as ShipName[] },
     placementMode: manual ? 'manual' : 'random',
     turn: manual ? null : 1,
     status: 'waiting',
@@ -138,15 +158,14 @@ games.post('/', async (c) => {
     createdAt: now,
     updatedAt: now
   };
-  const result = await db.collection('games').insertOne(game);
-  game._id = result.insertedId;
+  await db.collection<GameRecord>('games').insertOne(game);
   return c.json({ game: projectGame(game, identity.user._id) }, 201);
 });
 
 games.get('/:id', async (c) => {
   const id = parseGameId(c);
   if (!id) return c.json({ error: 'Invalid game ID' }, 400);
-  const game = await (await getDb()).collection('games').findOne({ _id: id });
+  const game = await (await getDb()).collection<GameRecord>('games').findOne({ _id: id });
   if (!game) return c.json({ error: 'Game not found' }, 404);
   const identity = await getIdentity(c);
   const role = playerRole(game, identity?.user._id);
@@ -157,17 +176,16 @@ games.get('/:id', async (c) => {
 
 games.post('/:id/players', async (c) => {
   const identity = await getIdentity(c);
-  const denied = identityOr401(c, identity);
-  if (denied) return denied;
+  if (!identity) return c.json({ error: 'Authentication required' }, 401);
   const id = parseGameId(c);
   if (!id) return c.json({ error: 'Invalid game ID' }, 400);
   const db = await getDb();
-  const game = await db.collection('games').findOne({ _id: id });
+  const game = await db.collection<GameRecord>('games').findOne({ _id: id });
   if (!game) return c.json({ error: 'Game not found' }, 404);
   if (playerRole(game, identity.user._id)) return c.json({ error: 'Already a player' }, 409);
   if (game.status !== 'waiting') return c.json({ error: 'Game is not waiting for a player' }, 409);
   const now = new Date();
-  const update = await db.collection('games').updateOne(
+  const update = await db.collection<GameRecord>('games').updateOne(
     { _id: id, version: game.version, status: 'waiting' },
     { $set: {
       player2Id: identity.user._id,
@@ -177,11 +195,12 @@ games.post('/:id/players', async (c) => {
     }, $inc: { version: 1 } }
   );
   if (!update.matchedCount) return c.json({ error: 'Another player joined first' }, 409);
-  const joined = await db.collection('games').findOne({ _id: id });
+  const joined = await db.collection<GameRecord>('games').findOne({ _id: id });
+  if (!joined) throw new Error('Joined game disappeared');
   return c.json({ game: projectGame(joined, identity.user._id) }, 201);
 });
 
-export function chooseAiShot(board, pick = randomInt) {
+export function chooseAiShot(board: BattleshipBoard, pick: (max: number) => number = randomInt) {
   const available = [];
   for (let y = 0; y < 10; y++) {
     for (let x = 0; x < 10; x++) {
@@ -200,18 +219,17 @@ export function chooseAiShot(board, pick = randomInt) {
 
 games.post('/:id/ai', async (c) => {
   const identity = await getIdentity(c);
-  const denied = identityOr401(c, identity);
-  if (denied) return denied;
+  if (!identity) return c.json({ error: 'Authentication required' }, 401);
   const id = parseGameId(c);
   if (!id) return c.json({ error: 'Invalid game ID' }, 400);
   const db = await getDb();
-  const game = await db.collection('games').findOne({ _id: id });
+  const game = await db.collection<GameRecord>('games').findOne({ _id: id });
   if (!game) return c.json({ error: 'Game not found' }, 404);
   if (game.player1Id.toString() !== identity.user._id.toString()) {
     return c.json({ error: 'Only the creator can challenge AI' }, 403);
   }
   if (game.status !== 'waiting') return c.json({ error: 'Game is no longer waiting' }, 409);
-  const result = await db.collection('games').updateOne(
+  const result = await db.collection<GameRecord>('games').updateOne(
     { _id: id, version: game.version, status: 'waiting' },
     { $set: { player2Id: new ObjectId(), player2Username: 'AI', aiOpponent: true,
       ...(game.placementMode === 'manual' ? { 'boards.player2': createRandomBoard(),
@@ -221,11 +239,12 @@ games.post('/:id/ai', async (c) => {
       updatedAt: new Date() }, $inc: { version: 1 } }
   );
   if (!result.matchedCount) return c.json({ error: 'Game changed; refresh and try again' }, 409);
-  const updated = await db.collection('games').findOne({ _id: id });
+  const updated = await db.collection<GameRecord>('games').findOne({ _id: id });
+  if (!updated) throw new Error('Updated game disappeared');
   return c.json({ game: projectGame(updated, identity.user._id) }, 201);
 });
 
-export function placeShip(board, ship, x, y, horizontal) {
+export function placeShip(board: BattleshipBoard, ship: ShipName, x: number, y: number, horizontal: boolean): BattleshipBoard | null {
   if (!Object.hasOwn(FLEET, ship) || !Number.isInteger(x) || !Number.isInteger(y)
       || typeof horizontal !== 'boolean' || x < 0 || y < 0) return null;
   const positions = Array.from({ length: FLEET[ship] }, (_, offset) => ({
@@ -239,8 +258,7 @@ export function placeShip(board, ship, x, y, horizontal) {
 
 games.post('/:id/ships', async (c) => {
   const identity = await getIdentity(c);
-  const denied = identityOr401(c, identity);
-  if (denied) return denied;
+  if (!identity) return c.json({ error: 'Authentication required' }, 401);
   const id = parseGameId(c);
   if (!id) return c.json({ error: 'Invalid game ID' }, 400);
   const body = await c.req.json().catch(() => null);
@@ -249,35 +267,36 @@ games.post('/:id/ships', async (c) => {
     return c.json({ error: 'Provide a ship, x, y, and horizontal direction' }, 400);
   }
   const db = await getDb();
-  const game = await db.collection('games').findOne({ _id: id });
+  const game = await db.collection<GameRecord>('games').findOne({ _id: id });
   if (!game) return c.json({ error: 'Game not found' }, 404);
   const role = playerRole(game, identity.user._id);
   if (!role) return c.json({ error: 'Not a player in this game' }, 403);
   if (game.placementMode !== 'manual' || !['waiting', 'placing'].includes(game.status)) {
     return c.json({ error: 'Ships cannot be placed now' }, 409);
   }
-  const key = `player${role}`;
+  const key = role === 1 ? 'player1' : 'player2';
+  const otherKey = role === 1 ? 'player2' : 'player1';
   const placed = game.placements[key];
   if (placed.includes(body.ship)) return c.json({ error: 'Ship already placed' }, 409);
   const board = placeShip(game.boards[key], body.ship, body.x, body.y, body.horizontal);
   if (!board) return c.json({ error: 'Ship would overlap or leave the board' }, 400);
   const nextPlaced = [...placed, body.ship];
-  const bothReady = nextPlaced.length === 5 && game.placements[`player${role === 1 ? 2 : 1}`].length === 5;
-  const result = await db.collection('games').updateOne(
+  const bothReady = nextPlaced.length === 5 && game.placements[otherKey].length === 5;
+  const result = await db.collection<GameRecord>('games').updateOne(
     { _id: id, version: game.version, status: game.status },
     { $set: { [`boards.${key}`]: board, [`placements.${key}`]: nextPlaced,
       status: bothReady ? 'active' : game.status, turn: bothReady ? 1 : game.turn,
       updatedAt: new Date() }, $inc: { version: 1 } }
   );
   if (!result.matchedCount) return c.json({ error: 'Game changed; refresh and try again' }, 409);
-  const updated = await db.collection('games').findOne({ _id: id });
+  const updated = await db.collection<GameRecord>('games').findOne({ _id: id });
+  if (!updated) throw new Error('Updated game disappeared');
   return c.json({ game: projectGame(updated, identity.user._id) }, 201);
 });
 
 games.post('/:id/shots', async (c) => {
   const identity = await getIdentity(c);
-  const denied = identityOr401(c, identity);
-  if (denied) return denied;
+  if (!identity) return c.json({ error: 'Authentication required' }, 401);
   const id = parseGameId(c);
   if (!id) return c.json({ error: 'Invalid game ID' }, 400);
   const body = await c.req.json().catch(() => null);
@@ -287,7 +306,7 @@ games.post('/:id/shots', async (c) => {
   }
 
   const db = await getDb();
-  const game = await db.collection('games').findOne({ _id: id });
+  const game = await db.collection<GameRecord>('games').findOne({ _id: id });
   if (!game) return c.json({ error: 'Game not found' }, 404);
   const role = playerRole(game, identity.user._id);
   if (!role) return c.json({ error: 'Not a player in this game' }, 403);
@@ -315,7 +334,7 @@ games.post('/:id/shots', async (c) => {
         result: aiBoard[coordinate.y][coordinate.x].shot, at: now };
     }
   }
-  const result = await db.collection('games').updateOne(
+  const result = await db.collection<GameRecord>('games').updateOne(
     { _id: id, version: game.version, status: 'active', turn: role },
     { $set: {
       [boardKey]: after,
@@ -329,7 +348,8 @@ games.post('/:id/shots', async (c) => {
     }, $inc: { version: 1 } }
   );
   if (!result.matchedCount) return c.json({ error: 'Game changed; refresh and try again' }, 409);
-  const updated = await db.collection('games').findOne({ _id: id });
+  const updated = await db.collection<GameRecord>('games').findOne({ _id: id });
+  if (!updated) throw new Error('Updated game disappeared');
   return c.json({
     game: projectGame(updated, identity.user._id),
     shot: { x: body.x, y: body.y, result: after[body.y][body.x].shot,

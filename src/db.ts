@@ -1,20 +1,18 @@
-import { MongoClient } from 'mongodb';
+import { MongoClient, type Db } from 'mongodb';
 
-let clientPromise;
+let dbPromise: Promise<Db> | undefined;
 
-export async function getDb() {
+export async function getDb(): Promise<Db> {
   const template = process.env.MONGODB_URI;
   if (!template) throw new Error('MONGODB_URI is required');
-  const uri = template.includes('<password>')
-    ? template.replace('<password>', encodeURIComponent(process.env.MONGODB_PASSWORD || ''))
-    : template;
-  if (uri.includes('<password>') || (template.includes('<password>') && !process.env.MONGODB_PASSWORD)) {
+  if (template.includes('<password>') && !process.env.MONGODB_PASSWORD) {
     throw new Error('MONGODB_PASSWORD is required');
   }
+  const uri = template.replace('<password>', encodeURIComponent(process.env.MONGODB_PASSWORD || ''));
 
-  if (!clientPromise) {
+  if (!dbPromise) {
     const client = new MongoClient(uri);
-    clientPromise = client.connect().then(async () => {
+    dbPromise = client.connect().then(async () => {
       const db = client.db(process.env.MONGODB_DB || 'arcade');
       await Promise.all([
         db.collection('users').createIndex({ email: 1 }, { unique: true }),
@@ -22,11 +20,10 @@ export async function getDb() {
         db.collection('games').createIndex({ status: 1, createdAt: -1 })
       ]);
       return db;
-    }).catch((error) => {
-      clientPromise = undefined;
+    }).catch((error: unknown) => {
+      dbPromise = undefined;
       throw error;
     });
   }
-
-  return clientPromise;
+  return dbPromise;
 }
