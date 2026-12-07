@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
-const base = 'http://127.0.0.1:3000';
-const file = new URL('../DEMO_ACCOUNTS.local.json', import.meta.url);
+const base = (process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+const file = new URL(process.env.SMOKE_BASE_URL
+  ? '../DEMO_ACCOUNTS.live.local.json'
+  : '../DEMO_ACCOUNTS.local.json', import.meta.url);
 
 async function request(path, method = 'GET', token, body) {
   const response = await fetch(`${base}${path}`, {
@@ -37,7 +39,7 @@ async function accountSessions() {
 
 function openSocket(ticket) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket('ws://127.0.0.1:3000/ws/dice');
+    const socket = new WebSocket(`${base.replace(/^http/, 'ws')}/ws/dice`);
     socket.addEventListener('open', () => {
       const ready = waitForState(socket, () => true);
       socket.send(JSON.stringify({ type: 'authenticate', payload: { ticket } }));
@@ -108,7 +110,7 @@ try {
   }
   assert.equal(saved, true);
   console.log(`Smoke test passed: three accounts, room ${roomId}, hidden dice, full game, database save.`);
-  console.log('Account credentials were saved in DEMO_ACCOUNTS.local.json (ignored by Git).');
+  console.log(`Account credentials were saved in ${file.pathname.split('/').at(-1)} (ignored by Git).`);
 } finally {
   for (const socket of sockets) socket.close();
 }
