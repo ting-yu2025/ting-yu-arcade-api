@@ -32,7 +32,8 @@ async function accountSessions() {
     for (const account of accounts) await request('/api/auth/signup', 'POST', undefined, account);
     writeFileSync(file, JSON.stringify(accounts, null, 2), { mode: 0o600 });
   }
-  return Promise.all(accounts.map(async (account) => ({
+  // The fourth account is reserved for an optional blocked-join demo.
+  return Promise.all(accounts.slice(0, 3).map(async (account) => ({
     ...account, token: (await request('/api/auth/login', 'POST', undefined, account)).token
   })));
 }

@@ -37,4 +37,5 @@ test('the server enforces turns and resolves challenges', () => {
   rooms.challenge(id, 'b', () => 0);
   assert.equal(rooms.view(id, 'a').players[1].diceCount, 4);
   assert.equal(rooms.view(id, 'a').lastChallenge.matching, 15);
+  assert.deepEqual(rooms.view(id, 'a').lastChallenge.bid, { quantity: 2, face: 2 });
 });

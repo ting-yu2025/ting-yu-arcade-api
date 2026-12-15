@@ -76,11 +76,13 @@ export class DiceRooms {
     if (!room.lastBid) throw new Error('There is no bid to challenge');
     const revealed = Object.fromEntries(room.players.filter((p) => p.diceCount > 0)
       .map((p) => [p.id, [...p.dice]]));
-    const result = resolveChallenge(room.lastBid.bid, Object.values(revealed));
+    const challengedBid = room.lastBid.bid;
+    const result = resolveChallenge(challengedBid, Object.values(revealed));
     const loserId = result.loser === 'bidder' ? room.lastBid.playerId : playerId;
     const loser = this.requirePlayer(room, loserId);
     loser.diceCount--;
-    room.lastChallenge = { challengerId: playerId, loserId, matching: result.matching, dice: revealed };
+    room.lastChallenge = { challengerId: playerId, loserId, bid: challengedBid,
+      matching: result.matching, dice: revealed };
     room.lastBid = null;
     const active = room.players.filter((p) => p.diceCount > 0);
     if (active.length === 1) {
