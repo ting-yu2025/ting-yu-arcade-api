@@ -87,7 +87,9 @@ try {
   assert.equal((await bidUpdate).turnPlayerId, views[1].game.yourId);
   const challengeUpdate = waitForState(sockets[2], (view) => view.lastChallenge !== null);
   sockets[1].send(JSON.stringify({ type: 'challenge', payload: {} }));
-  assert.equal(Object.keys((await challengeUpdate).lastChallenge.dice).length, 3);
+  const challengedView = await challengeUpdate;
+  assert.equal(Object.keys(challengedView.lastChallenge.dice).length, 3);
+  assert.deepEqual(challengedView.lastChallenge.bid, { quantity: 2, face: 2 });
 
   // Finish a game to check the database save, without needing three people to click.
   let game = (await request(`/api/dice/rooms/${roomId}`, 'GET', accounts[0].token)).game;
