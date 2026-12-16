@@ -149,6 +149,20 @@ diceRoutes.get('/finished', async (c) => {
   return c.json({ games });
 });
 
+diceRoutes.get('/high-score', async (c) => {
+  const scores = await (await getDb()).collection('diceGames').aggregate<{
+    userId: string; name: string; wins: number;
+  }>([
+    { $unwind: '$players' },
+    { $match: { $expr: { $eq: ['$players.id', '$winnerId'] } } },
+    { $group: { _id: '$winnerId', name: { $first: '$players.name' }, wins: { $sum: 1 } } },
+    { $sort: { wins: -1, name: 1 } },
+    { $limit: 20 },
+    { $project: { _id: 0, userId: '$_id', name: 1, wins: 1 } }
+  ]).toArray();
+  return c.json({ scores });
+});
+
 function parseMessage(raw: RawData): DiceClientMessage | null {
   try {
     const value: unknown = JSON.parse(raw.toString());
