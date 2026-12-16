@@ -1,15 +1,15 @@
 # Ting-Yu's Arcade API
 
-Node/Hono backend for Battleship and live Liar's Dice. Game rules and socket message types come from `@ting-yu/arcade-core`. MongoDB stores accounts, sessions, and completed games; the API owns active dice rooms in memory.
+Node/Hono backend for Battleship and Liar's Dice. Game rules and socket message types come from `@ting-yu/arcade-core`. MongoDB stores accounts, sessions, completed games, and permanent chat history. A separate realtime service owns active dice rooms and WebSockets.
 
 ## Local setup
 
 1. Copy `.env.example` to `.env`. Set `MONGODB_URI` with the literal `<password>` placeholder, then enter the database user's password in `MONGODB_PASSWORD`. The API URL-encodes the password before connecting. Never commit `.env`.
-2. Set `SOCKET_TICKET_SECRET` to a random value of at least 32 characters. Keep it out of Git.
+2. Set `REALTIME_BASE_URL` to the realtime service and set `SERVICE_SECRET` to the same random value of at least 32 characters in both services. Keep it out of Git. The realtime service has its own, different `SOCKET_TICKET_SECRET`.
 3. Install packages with `npm ci` and run `npm run dev`.
 4. Open `GET /health`. It returns 200 when MongoDB responds and 503 otherwise.
 
-Run `npm run typecheck` for strict TypeScript checking and `npm test` for rules, API, and WebSocket tests. The `scripts/smoke-demo.mjs` script creates three local demo accounts, then checks a real three-player game; it saves their passwords in an ignored local file.
+Run `npm run typecheck` for strict TypeScript checking and `npm test` for API tests. WebSocket tests live in the realtime repository. The `scripts/smoke-demo.mjs` script checks a real three-player game; it saves demo passwords in an ignored local file.
 
 The SvelteKit server, not browser JavaScript, calls these endpoints. It puts the opaque session token into an HttpOnly cookie and sends `Authorization: Bearer <token>` to the API. The API stores only a SHA-256 hash of that token. Sessions expire after seven days; logout deletes the session record. Passwords are hashed with bcrypt before storage.
 
@@ -36,7 +36,7 @@ The default game randomly places five non-overlapping ships on each 10×10 board
 
 ## Render deployment
 
-Create a Node web service from this repository. Use `npm ci && npm run build` as the build command and `npm start` as the start command. Set `MONGODB_URI` with the literal `<password>` placeholder, `MONGODB_PASSWORD` with the database user's password, `MONGODB_DB` for the chosen database, and `SOCKET_TICKET_SECRET` as a random value of at least 32 characters. Do not add credentials to this repository. Confirm `/health` returns 200 before testing signup and games.
+Create a Node web service from this repository. Use `npm ci && npm run build` as the build command and `npm start` as the start command. Set `MONGODB_URI` with the literal `<password>` placeholder, `MONGODB_PASSWORD` with the database user's password, and `MONGODB_DB` for the chosen database. Also set `REALTIME_BASE_URL` and the same `SERVICE_SECRET` used by the realtime service. Do not add credentials to this repository. Confirm `/health` returns 200 before testing signup and games.
 
 ## Project 4: Liar's Dice
 
@@ -49,14 +49,18 @@ The rule variant is documented in the `arcade-core` README. The room supports th
 | `GET /api/dice/rooms/:id` | Player-specific state. Other players' dice faces are hidden. |
 | `POST /api/dice/rooms/:id/start` | A room player starts once at least three players are connected. |
 | `POST /api/dice/rooms/:id/ticket` | Issues a signed, one-use, 20-second WebSocket ticket. |
+| `GET /api/dice/rooms/:id/watch` | Public spectator view with no private dice. |
+| `POST /api/dice/rooms/:id/watch-ticket` | Public spectator socket ticket. |
 | `GET /api/dice/finished` | Recent completed games saved in MongoDB. |
+| `GET /api/dice/high-score` | Players with the most Liar's Dice wins. |
+| `POST /api/chat/ticket` | Authenticated chat socket ticket. |
 
-The SvelteKit server calls these HTTP routes with the session token from its HttpOnly cookie. The browser never receives that session token. For a socket connection, the browser asks its SvelteKit `/ticket` endpoint for a short-lived ticket, then connects directly to `/ws/dice` and sends the ticket as its first message.
+The SvelteKit server calls these HTTP routes with the session token from its HttpOnly cookie. The browser never receives that session token. For a socket connection, the browser asks its SvelteKit `/ticket` endpoint for a short-lived ticket, then connects directly to the realtime service's `/ws/dice` or `/ws/chat`.
 
 The shared TypeScript protocol uses `{ type, payload }` for every socket message. Client types are `authenticate` with `{ ticket }`, `bid` with `{ quantity, face }`, and `challenge` with `{}`. Server types are `state` with a player-specific `DiceView`, or `error` with `{ message }`. The server calculates turns, matching dice, losses, and the winner; it ignores any invented client action such as “I won.”
 
-`DiceView` contains the player's own `yourDice`, each other player's `diceCount`, presence, turn, last bid, and the previous round's public challenge reveal. No current opponent dice faces leave the server before a challenge. Each room has separate state. Synchronous WebSocket message handlers apply moves in arrival order, so two near-simultaneous moves cannot both use the same old turn.
+`DiceView` contains the player's own `yourDice`, each other player's `diceCount`, presence, turn, last bid, and the previous round's public challenge reveal. A spectator has no private dice. Each room has separate state. Synchronous WebSocket message handlers apply moves in arrival order, so two near-simultaneous moves cannot both use the same old turn.
 
-Closing a tab marks the player disconnected. A heartbeat detects a silent dropped connection; reopening the room obtains a fresh ticket and sends the current private state. If the disconnected player has the turn for 15 seconds, the server automatically challenges the current bid, or makes the opening bid when no bid exists. That avoids an endless wait. Completed game summaries are saved to MongoDB with retries if the database is temporarily unavailable. Active rooms are in memory, so a full API process restart ends unfinished rooms; the finished summaries remain in MongoDB.
+Closing a tab marks the player disconnected. A heartbeat detects a silent dropped connection; reopening the room obtains a fresh ticket and sends the current private state. If the disconnected player has the turn for 15 seconds, the realtime service automatically challenges the current bid, or makes the opening bid when no bid exists. Completed games go to the API through a `SERVICE_SECRET` protected endpoint. The realtime service retries if the API is unavailable. Active rooms are in realtime memory, so a realtime service restart ends unfinished rooms; completed summaries remain in MongoDB.
 
-To repeat the three-account smoke test locally, run `node scripts/smoke-demo.mjs` while the API is running. To test the deployed API, run `SMOKE_BASE_URL=https://ting-yu-arcade-api.onrender.com node scripts/smoke-demo.mjs`. The script creates three demo accounts for that environment if needed, plays a complete game, and checks the saved MongoDB result. Credentials stay in ignored `DEMO_ACCOUNTS.local.json` or `DEMO_ACCOUNTS.live.local.json` files; share them only through the private course submission.
+To repeat the three-account smoke test locally, run `node scripts/smoke-demo.mjs` while the API and realtime services are running. For a deployed check, set `SMOKE_BASE_URL` to the API HTTPS URL and `SMOKE_REALTIME_URL` to the realtime HTTPS URL. The script plays a complete game and checks the saved MongoDB result. Credentials stay in ignored `DEMO_ACCOUNTS.local.json` or `DEMO_ACCOUNTS.live.local.json` files; share them only through the private course submission.

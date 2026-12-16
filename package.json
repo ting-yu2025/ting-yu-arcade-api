@@ -16,16 +16,14 @@
   "type": "module",
   "dependencies": {
     "@hono/node-server": "^2.1.11",
-    "@ting-yu/arcade-core": "^1.4.0",
+    "@ting-yu/arcade-core": "^1.5.0",
     "bcrypt": "^6.0.0",
     "hono": "^4.13.23",
-    "mongodb": "^7.9.1",
-    "ws": "^8.23.1"
+    "mongodb": "^7.9.1"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
     "@types/node": "^26.6.11",
-    "@types/ws": "^8.18.2",
     "typescript": "^7.0.2"
   }
 }

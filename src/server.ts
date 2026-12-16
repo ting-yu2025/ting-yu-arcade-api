@@ -1,11 +1,10 @@
 import { serve } from '@hono/node-server';
-import type { Server } from 'node:http';
 import { Hono } from 'hono';
 import { getDb } from './db.js';
 import { auth } from './auth.js';
 import { games } from './games.js';
-import { diceRoutes, attachDiceSockets } from './dice-service.js';
-import { chatRoutes, attachChatSockets } from './chat-service.js';
+import { diceRoutes } from './dice-service.js';
+import { chatRoutes } from './chat-service.js';
 
 export const app = new Hono();
 
@@ -33,11 +32,6 @@ app.get('/health', async (c) => {
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const port = Number(process.env.PORT || 3000);
   const hostname = process.env.HOST || '0.0.0.0';
-  const server = serve({ fetch: app.fetch, port, hostname });
-  attachDiceSockets(server as Server);
-  attachChatSockets(server as Server);
-  server.on('upgrade', (request, socket) => {
-    if (request.url !== '/ws/dice' && request.url !== '/ws/chat') socket.destroy();
-  });
+  serve({ fetch: app.fetch, port, hostname });
   console.log(`API listening on ${hostname}:${port}`);
 }

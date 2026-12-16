@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 const base = (process.env.SMOKE_BASE_URL || 'http://127.0.0.1:3000').replace(/\/$/, '');
+const realtime = (process.env.SMOKE_REALTIME_URL || 'http://127.0.0.1:3001').replace(/\/$/, '');
 const file = new URL(process.env.SMOKE_BASE_URL
   ? '../DEMO_ACCOUNTS.live.local.json'
   : '../DEMO_ACCOUNTS.local.json', import.meta.url);
@@ -40,7 +41,7 @@ async function accountSessions() {
 
 function openSocket(ticket) {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(`${base.replace(/^http/, 'ws')}/ws/dice`);
+    const socket = new WebSocket(`${realtime.replace(/^http/, 'ws')}/ws/dice`);
     socket.addEventListener('open', () => {
       const ready = waitForState(socket, () => true);
       socket.send(JSON.stringify({ type: 'authenticate', payload: { ticket } }));
