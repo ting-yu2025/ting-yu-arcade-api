@@ -4,6 +4,7 @@ export type TicketClaims = {
   roomId: string;
   userId: string;
   name: string;
+  role: 'player' | 'spectator';
   expiresAt: number;
   nonce: string;
 };
@@ -14,7 +15,7 @@ function signature(secret: string, payload: string): Buffer {
 
 export function issueSocketTicket(
   secret: string,
-  player: Pick<TicketClaims, 'roomId' | 'userId' | 'name'>,
+  player: Pick<TicketClaims, 'roomId' | 'userId' | 'name' | 'role'>,
   now = Date.now()
 ): string {
   if (secret.length < 32) throw new Error('SOCKET_TICKET_SECRET must be at least 32 characters');
@@ -39,6 +40,7 @@ export function verifySocketTicket(secret: string, ticket: string, now = Date.no
     const value = claims as Record<string, unknown>;
     if (typeof value.roomId !== 'string' || typeof value.userId !== 'string' ||
         typeof value.name !== 'string' || typeof value.nonce !== 'string' ||
+        (value.role !== 'player' && value.role !== 'spectator') ||
         typeof value.expiresAt !== 'number' || value.expiresAt <= now || value.expiresAt > now + 20_000) {
       return null;
     }

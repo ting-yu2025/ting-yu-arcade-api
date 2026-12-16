@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { Hono } from 'hono';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
@@ -11,6 +12,7 @@ export const diceRoutes = new Hono();
 const rooms = new DiceRooms();
 export { rooms as diceRooms };
 const sockets = new Map<string, WebSocket>();
+const spectators = new Map<string, Set<WebSocket>>();
 const usedTickets = new Set<string>();
 const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -24,6 +26,9 @@ function broadcastRoom(room: DiceRoom): void {
   for (const player of room.players) {
     const socket = sockets.get(socketKey(room.id, player.id));
     if (socket) send(socket, { type: 'state', payload: rooms.view(room.id, player.id) });
+  }
+  for (const socket of spectators.get(room.id) ?? []) {
+    send(socket, { type: 'state', payload: rooms.spectatorView(room.id) });
   }
   scheduleIdleTurn(room);
 }
@@ -93,6 +98,22 @@ diceRoutes.get('/rooms/:id', async (c) => {
   }
 });
 
+diceRoutes.get('/rooms/:id/watch', (c) => {
+  const id = c.req.param('id');
+  if (!rooms.get(id)) return c.json({ error: 'Room not found' }, 404);
+  return c.json({ game: rooms.spectatorView(id) });
+});
+
+diceRoutes.post('/rooms/:id/watch-ticket', (c) => {
+  const id = c.req.param('id');
+  if (!rooms.get(id)) return c.json({ error: 'Room not found' }, 404);
+  const secret = process.env.SOCKET_TICKET_SECRET;
+  if (!secret) return c.json({ error: 'Socket ticket secret is missing' }, 503);
+  return c.json({ ticket: issueSocketTicket(secret, {
+    roomId: id, userId: randomUUID(), name: 'Spectator', role: 'spectator'
+  }) });
+});
+
 diceRoutes.post('/rooms/:id/start', async (c) => {
   const identity = await getIdentity(c);
   if (!identity) return c.json({ error: 'Authentication required' }, 401);
@@ -118,7 +139,7 @@ diceRoutes.post('/rooms/:id/ticket', async (c) => {
   const secret = process.env.SOCKET_TICKET_SECRET;
   if (!secret) return c.json({ error: 'Socket ticket secret is missing' }, 503);
   return c.json({ ticket: issueSocketTicket(secret, {
-    roomId: id, userId, name: identity.user.email.split('@')[0]
+    roomId: id, userId, name: identity.user.email.split('@')[0], role: 'player'
   }) });
 });
 
@@ -149,6 +170,7 @@ export function attachDiceSockets(server: Server): void {
   wss.on('connection', (socket: WebSocket) => {
     let roomId: string | null = null;
     let userId: string | null = null;
+    let role: 'player' | 'spectator' | null = null;
     let alive = true;
     const authTimeout = setTimeout(() => socket.close(1008, 'Authenticate first'), 5_000);
     socket.on('pong', () => { alive = true; });
@@ -166,18 +188,30 @@ export function attachDiceSockets(server: Server): void {
         }
         const secret = process.env.SOCKET_TICKET_SECRET || '';
         const claims = verifySocketTicket(secret, message.payload.ticket);
-        if (!claims || usedTickets.has(claims.nonce) ||
-            !rooms.get(claims.roomId)?.players.some((p) => p.id === claims.userId)) {
+        const room = claims ? rooms.get(claims.roomId) : undefined;
+        if (!claims || usedTickets.has(claims.nonce) || !room ||
+            (claims.role === 'player' && !room.players.some((p) => p.id === claims.userId))) {
           socket.close(1008, 'Invalid ticket'); return;
         }
         usedTickets.add(claims.nonce);
         setTimeout(() => usedTickets.delete(claims.nonce), 21_000).unref();
-        roomId = claims.roomId; userId = claims.userId;
+        roomId = claims.roomId; userId = claims.userId; role = claims.role;
         clearTimeout(authTimeout);
+        if (role === 'spectator') {
+          const viewers = spectators.get(roomId) ?? new Set<WebSocket>();
+          viewers.add(socket);
+          spectators.set(roomId, viewers);
+          send(socket, { type: 'state', payload: rooms.spectatorView(roomId) });
+          return;
+        }
         const key = socketKey(roomId, userId);
         sockets.get(key)?.close(1000, 'Replaced by new connection');
         sockets.set(key, socket);
         broadcastRoom(rooms.setConnected(roomId, userId, true));
+        return;
+      }
+      if (role === 'spectator') {
+        send(socket, { type: 'error', payload: { message: 'Spectators cannot make moves' } });
         return;
       }
       try {
@@ -200,6 +234,12 @@ export function attachDiceSockets(server: Server): void {
     socket.on('close', () => {
       clearTimeout(authTimeout);
       clearInterval(heartbeat);
+      if (roomId && role === 'spectator') {
+        const viewers = spectators.get(roomId);
+        viewers?.delete(socket);
+        if (viewers?.size === 0) spectators.delete(roomId);
+        return;
+      }
       if (roomId && userId && sockets.get(socketKey(roomId, userId)) === socket) {
         sockets.delete(socketKey(roomId, userId));
         broadcastRoom(rooms.setConnected(roomId, userId, false));

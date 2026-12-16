@@ -29,6 +29,16 @@ test('a player sees their dice and only the others’ counts', () => {
   assert.throws(() => rooms.join(id, { id: 'd', name: 'Dave' }));
 });
 
+test('a spectator sees no private dice before a challenge', () => {
+  const { rooms, id } = startedRoom();
+  const view = rooms.spectatorView(id);
+  assert.equal(view.yourId, null);
+  assert.deepEqual(view.yourDice, []);
+  assert.equal(view.players.length, 3);
+  assert.equal(view.players.every((player) => !('dice' in player)), true);
+  assert.equal(view.lastChallenge, null);
+});
+
 test('the server enforces turns and resolves challenges', () => {
   const { rooms, id } = startedRoom();
   assert.throws(() => rooms.bid(id, 'b', { quantity: 1, face: 2 }));

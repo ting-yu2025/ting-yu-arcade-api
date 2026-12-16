@@ -100,12 +100,20 @@ export class DiceRooms {
   view(id: string, playerId: string): DiceView {
     const room = this.requireRoom(id);
     const player = this.requirePlayer(room, playerId);
+    return this.makeView(room, playerId, [...player.dice]);
+  }
+
+  spectatorView(id: string): DiceView {
+    return this.makeView(this.requireRoom(id), null, []);
+  }
+
+  private makeView(room: DiceRoom, yourId: string | null, yourDice: number[]): DiceView {
     return {
-      roomId: id, yourId: playerId, status: room.status,
+      roomId: room.id, yourId, status: room.status,
       players: room.players.map((p) => ({
         id: p.id, name: p.name, connected: p.connected, diceCount: p.diceCount
       })),
-      yourDice: [...player.dice],
+      yourDice,
       turnPlayerId: room.status === 'playing' ? room.players[room.turnIndex].id : null,
       lastBid: room.lastBid,
       lastChallenge: room.lastChallenge,
