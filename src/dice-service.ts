@@ -177,7 +177,7 @@ function parseMessage(raw: RawData): DiceClientMessage | null {
 export function attachDiceSockets(server: Server): void {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
   server.on('upgrade', (request, socket, head) => {
-    if (request.url !== '/ws/dice') { socket.destroy(); return; }
+    if (request.url !== '/ws/dice') return;
     wss.handleUpgrade(request, socket, head, (ws) => wss.emit('connection', ws));
   });
 
